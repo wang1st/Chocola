@@ -38,3 +38,5 @@ jobs:
             ./**/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+# fork: keep workflow registration active
