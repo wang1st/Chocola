@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.time.Duration
@@ -74,6 +75,8 @@ class MusicViewModel(
     private val tracks = abstractTracksScanner.latestTracks()
     @Volatile
     private var favoriteTrackIds: Set<Long> = emptySet()
+
+    private val stateSaveInterval = 10.seconds
 
     var artworkImageBitmap by mutableStateOf<ImageBitmap?>(null)
         private set
@@ -315,6 +318,29 @@ class MusicViewModel(
                     MoreExecutors.directExecutor()
                 )
             }
+        startPeriodicStateSave()
+    }
+
+    /**
+     * Persists the playback state to disk every few seconds while it changes,
+     * so the current track/position survive the process being killed
+     * (battery saver, swipe from recents...). Previously the state was only
+     * saved in onCleared(), which is not guaranteed to run. onCleared() still
+     * performs a final save.
+     */
+    private fun startPeriodicStateSave() {
+        viewModelScope.launch(Dispatchers.IO) {
+            var lastSaved: MusicState? = null
+            while (isActive) {
+                delay(stateSaveInterval)
+                val state = _musicState.value
+                // never overwrite a good saved state with the empty initial one
+                if (state.track.mediaId.isNotBlank() && state != lastSaved) {
+                    userPreferences.saveSavedMusicState(state.copy(lyrics = emptyList()))
+                    lastSaved = state
+                }
+            }
+        }
     }
 
 
@@ -337,7 +363,11 @@ class MusicViewModel(
                 mediaController!!.playbackParameters =
                     mediaController!!.playbackParameters.withPitch(savedMusicState.pitch)
                 val mediaItems = savedMusicState.loadedMedias.fastMap { it.toMediaItem() }
-                val index = savedMusicState.loadedMedias.indexOf(savedMusicState.track)
+                // match by mediaId: full-object equality can fail on stale field
+                // copies (e.g. isFavorite), which would restore the wrong index
+                val index = savedMusicState.loadedMedias
+                    .indexOfFirst { it.mediaId == savedMusicState.track.mediaId }
+                    .coerceAtLeast(0)
 
 
                 if (savedMusicState.loadedMedias.isNotEmpty()) {
