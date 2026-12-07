@@ -41,6 +41,15 @@ android {
 
 
     signingConfigs {
+        getByName("debug") {
+            // fixed keystore committed to the fork so every CI build shares
+            // the same signature and can install as an update over the last one
+            storeFile = rootProject.file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeType = "PKCS12"
+        }
         create("release") {
             val keystoreFile = System.getenv("KEYSTORE_FILE")
             val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
