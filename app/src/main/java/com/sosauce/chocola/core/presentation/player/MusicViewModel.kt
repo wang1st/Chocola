@@ -38,6 +38,7 @@ import com.sosauce.chocola.core.data.local.FavoriteTrackEntity
 import com.sosauce.chocola.core.data.local.FavoritesDao
 import com.sosauce.chocola.core.data.lyrics.LyricsParser
 import com.sosauce.chocola.core.data.mapper.toMediaItem
+import com.sosauce.chocola.core.domain.model.CuteTrack
 import com.sosauce.chocola.core.domain.library.orderAlbumTrackNumber
 import com.sosauce.chocola.core.domain.player.MusicState
 import com.sosauce.chocola.core.domain.player.PlaySource
@@ -251,6 +252,7 @@ class MusicViewModel(
 
     private fun updateLoadedMedias(timeline: Timeline) {
         val allTracks = tracks.value
+        val previous = _musicState.value.loadedMedias
         val window = Timeline.Window()
         val newTracks = buildList(timeline.windowCount) {
 
@@ -261,8 +263,14 @@ class MusicViewModel(
                 timeline.getWindow(currentWindowIndex, window)
 
                 val mediaId = window.mediaItem.mediaId
+                // the library scan may not be done yet (or the track may not
+                // be in the library at all): fall back to the previously known
+                // entry, then to the bare media item metadata, so the queue
+                // never gets silently wiped
                 val found = allTracks.fastFirstOrNull { it.mediaId == mediaId }
-                found?.let { add(it) }
+                    ?: previous.fastFirstOrNull { it.mediaId == mediaId }
+                    ?: window.mediaItem.toQueueTrack()
+                add(found)
 
                 currentWindowIndex = timeline.getNextWindowIndex(
                     currentWindowIndex,
@@ -272,12 +280,29 @@ class MusicViewModel(
             }
         }
 
-        _musicState.update {
-            it.copy(
+        _musicState.update { state ->
+            state.copy(
                 loadedMedias = newTracks,
-                mediaIndex = newTracks.indexOf(it.track),
+                mediaIndex = newTracks
+                    .indexOfFirst { it.mediaId == state.track.mediaId }
+                    .coerceAtLeast(0),
             )
         }
+    }
+
+    /** Minimal [CuteTrack] rebuilt from player metadata when the library
+     * scan hasn't caught up yet. Upgraded to the full entry (path, folder...)
+     * on the next timeline change once the scan is done. */
+    private fun MediaItem.toQueueTrack(): CuteTrack {
+        val metadata = mediaMetadata
+        return CuteTrack(
+            mediaId = mediaId,
+            title = metadata.title?.toString().orEmpty(),
+            artist = metadata.artist?.toString().orEmpty(),
+            album = metadata.albumTitle?.toString().orEmpty(),
+            artUri = metadata.artworkUri?.toString(),
+            durationMillis = metadata.durationMs ?: 0L
+        )
     }
 
     private fun parseLyrics(trackPath: String) {
@@ -334,8 +359,12 @@ class MusicViewModel(
             while (isActive) {
                 delay(stateSaveInterval)
                 val state = _musicState.value
-                // never overwrite a good saved state with the empty initial one
-                if (state.track.mediaId.isNotBlank() && state != lastSaved) {
+                // never overwrite a good saved state with the empty initial one,
+                // nor with a transitional state whose queue hasn't been rebuilt yet
+                if (state.track.mediaId.isNotBlank() &&
+                    state.loadedMedias.isNotEmpty() &&
+                    state != lastSaved
+                ) {
                     userPreferences.saveSavedMusicState(state.copy(lyrics = emptyList()))
                     lastSaved = state
                 }
@@ -362,15 +391,19 @@ class MusicViewModel(
                     mediaController!!.playbackParameters.withSpeed(savedMusicState.speed)
                 mediaController!!.playbackParameters =
                     mediaController!!.playbackParameters.withPitch(savedMusicState.pitch)
-                val mediaItems = savedMusicState.loadedMedias.fastMap { it.toMediaItem() }
+                // the saved queue is the source of truth; if an older save
+                // lost it, at least restore the current track as a one-item queue
+                val savedQueue = savedMusicState.loadedMedias
+                    .ifEmpty { listOf(savedMusicState.track) }
+                val mediaItems = savedQueue.fastMap { it.toMediaItem() }
                 // match by mediaId: full-object equality can fail on stale field
                 // copies (e.g. isFavorite), which would restore the wrong index
-                val index = savedMusicState.loadedMedias
+                val index = savedQueue
                     .indexOfFirst { it.mediaId == savedMusicState.track.mediaId }
                     .coerceAtLeast(0)
 
 
-                if (savedMusicState.loadedMedias.isNotEmpty()) {
+                if (savedQueue.first().mediaId.isNotBlank()) {
                     setMediaItems(
                         mediaItems,
                         index,
@@ -379,7 +412,7 @@ class MusicViewModel(
                     _musicState.update {
                         it.copy(
                             track = savedMusicState.track,
-                            loadedMedias = savedMusicState.loadedMedias,
+                            loadedMedias = savedQueue,
                             position = savedMusicState.position
                         )
                     }
@@ -428,7 +461,11 @@ class MusicViewModel(
 
 
     override fun onCleared() {
-        runBlocking { userPreferences.saveSavedMusicState(musicState.value) }
+        val state = musicState.value
+        // don't let a transitional empty queue overwrite the last good save
+        if (state.track.mediaId.isNotBlank() && state.loadedMedias.isNotEmpty()) {
+            runBlocking { userPreferences.saveSavedMusicState(state) }
+        }
         mediaController!!.removeListener(playerListener)
         mediaController!!.release()
     }
