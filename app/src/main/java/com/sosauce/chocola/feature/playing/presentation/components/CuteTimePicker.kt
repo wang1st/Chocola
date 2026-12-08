@@ -18,8 +18,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerSelectionMode
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -38,6 +40,10 @@ fun CuteTimePicker(
     val timePickerState = rememberTimePickerState(
         is24Hour = true
     )
+    // a sleep timer is usually a matter of minutes: focus the minutes dial first
+    LaunchedEffect(Unit) {
+        timePickerState.selection = TimePickerSelectionMode.Minute
+    }
     val hasRunningTimer = currentTimerTime > 0
 
     AlertDialog(
